@@ -1,0 +1,22 @@
+# Sources checked every morning. A feed that fails is logged in the run log and skipped.
+# Any Substack works: add /feed to its URL.
+feeds:
+  - {name: Simon Willison, url: "https://simonwillison.net/atom/everything/"}
+  - {name: Latent Space, url: "https://www.latent.space/feed"}
+  - {name: Interconnects, url: "https://www.interconnects.ai/feed"}
+  - {name: Import AI, url: "https://importai.substack.com/feed"}
+  - {name: Ahead of AI, url: "https://magazine.sebastianraschka.com/feed"}
+  - {name: Hugging Face Blog, url: "https://huggingface.co/blog/feed.xml"}
+  - {name: Lil'Log, url: "https://lilianweng.github.io/index.xml"}
+  - {name: Chip Huyen, url: "https://huyenchip.com/feed.xml"}
+  - {name: Eugene Yan, url: "https://eugeneyan.com/rss/"}
+  - {name: OpenAI News, url: "https://openai.com/news/rss.xml"}
+
+hacker_news:
+  enabled: true
+  min_points: 40   # only stories that got some traction
+
+arxiv:
+  # cs.CL language, cs.LG machine learning, cs.AI, eess.IV image processing (covers most medical imaging)
+  categories: [cs.CL, cs.LG, cs.AI, eess.IV]
+  max_results: 300

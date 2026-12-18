@@ -1,0 +1,23 @@
+# Topics you always want covered, at full weight. The Gmail profile adds to these.
+summary: Engineer building production LLM agents in healthcare, interested in evals, reliability, and medical imaging.
+
+topics:
+  - name: LLM agents and orchestration
+    keywords: [agents, LangGraph, multi-agent, tool calling, agent harness, MCP]
+  - name: LLM evaluation and guardrails
+    keywords: [evals, evaluation, hallucination, guardrails, LLM-as-judge, red teaming]
+  - name: Retrieval-augmented generation
+    keywords: [RAG, retrieval, embeddings, vector search, reranking]
+  - name: AI in healthcare
+    keywords: [clinical, healthcare, medical, radiology, claims, EHR]
+  - name: Medical imaging
+    keywords: [chest x-ray, radiology, medical imaging, segmentation, CT, MRI]
+  - name: Fine-tuning and efficient inference
+    keywords: [fine-tuning, LoRA, QLoRA, quantization, vLLM, inference]
+    weight: 0.7
+
+# Downranked, not banned.
+avoid: [crypto, funding round, raises $, hiring]
+
+# Emails whose sender or subject contains any of these never reach the LLM.
+exclude_senders: [bank, chase, venmo, paypal, mychart, pharmacy, doctor, health insurance, irs, tax, password, verification code]

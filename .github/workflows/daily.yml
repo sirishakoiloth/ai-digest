@@ -1,0 +1,53 @@
+name: daily digest
+
+on:
+  schedule:
+    # GitHub cron runs in UTC. 13:00 UTC is 8 a.m. Central in daylight time, 14:00 UTC is
+    # 8 a.m. in standard time. Both fire, and the run exits unless it's 8 a.m. in Chicago.
+    - cron: "0 13 * * *"
+    - cron: "0 14 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Send now, ignoring the 8 a.m. check"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write   # to commit the run log and sent-links history back to the repo
+
+concurrency: digest
+
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Build and send
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          PROFILE_JSON: ${{ secrets.PROFILE_JSON }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          DIGEST_TO: ${{ secrets.DIGEST_TO }}
+          DIGEST_MODEL: ${{ vars.DIGEST_MODEL || 'claude-haiku-5-5' }}
+          PRICE_INPUT_PER_MTOK: ${{ vars.PRICE_INPUT_PER_MTOK || '0' }}
+          PRICE_OUTPUT_PER_MTOK: ${{ vars.PRICE_OUTPUT_PER_MTOK || '0' }}
+        run: |
+          if [ "${{ inputs.force }}" = "true" ]; then
+            python -m ai_digest run --force
+          else
+            python -m ai_digest run --only-at-hour 8
+          fi
+      - name: Save run log and history
+        run: |
+          git config user.name "digest-bot"
+          git config user.email "digest-bot@users.noreply.github.com"
+          git add state/sent.json state/runs
+          git diff --cached --quiet || git commit -m "digest: $(TZ=America/Chicago date +%F)"
+          git push
