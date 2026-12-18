@@ -12,7 +12,7 @@ flowchart LR
     subgraph daily[GitHub Actions, 8 a.m. daily]
       S[Blogs + Substacks<br/>Hacker News<br/>arXiv] --> D[Dedupe +<br/>drop already-sent]
       D --> F[Prefilter<br/>TF-IDF top 30]
-      F --> R[LLM rerank<br/>top 5 + reasons]
+      F --> R[Picking agent<br/>reads, checks HN,<br/>checks history,<br/>submits top 5]
       R --> E[Email]
       R --> L[Run log<br/>committed to repo]
     end
@@ -24,8 +24,30 @@ flowchart LR
 2. **Collect.** Each morning it pulls the last 26 hours from the feeds in `feeds.yaml`, Hacker News stories with 40+ points that mention AI, and new arXiv papers in cs.CL, cs.LG, cs.AI, and eess.IV.
 3. **Dedupe.** URLs are normalized (tracking params, `www.`, trailing slashes stripped), so a post that shows up on a blog and on Hacker News becomes one item that keeps both the summary and the discussion link. Anything already sent is dropped.
 4. **Prefilter.** TF-IDF similarity against the profile cuts a few hundred items to 30. No API calls.
-5. **Rerank.** An LLM reads the 30 and picks 5, with at most 2 from any one source, and writes why each one matters to me.
+5. **Pick.** An agent works through the 30 with tools: it can open the full article when a summary is too thin to judge, read the Hacker News comments, and check what I've already been sent on a topic. It submits 5 picks, at most 2 per source, each with a reason.
 6. **Send and log.** The email goes out over SMTP, and the run log (candidates, scores, picks, token usage, source errors) is committed back to `state/runs/`.
+
+## The agent and its harness
+
+The picking step is a tool-use loop written directly on the Anthropic SDK (`ai_digest/agent.py`), with no framework in between.
+
+| Tool | What it does |
+|---|---|
+| `read_article(id)` | Fetches the page and returns its main text, with navigation and scripts stripped |
+| `get_discussion(id)` | Top Hacker News comments and points, for items that were on HN |
+| `check_history(query)` | Past picks on a topic, with my rating if I've labeled them |
+| `submit_picks(picks)` | The final answer. Checked in code before it's accepted |
+
+What the harness around the loop enforces:
+
+- **Step and read limits.** At most 10 model turns and 6 article reads per run (`MAX_AGENT_STEPS`, `MAX_ARTICLE_READS`). Past the read limit, the tool tells the model to decide with what it has.
+- **A token budget,** checked before every model call.
+- **Validated output.** `submit_picks` rejects made-up ids, repeats, more than 2 per source, and the wrong count. A rejected submission goes back to the model as a tool error listing exactly what's wrong, so it can fix it. Nothing unchecked reaches the email.
+- **Tool failures don't crash the run.** A page that times out comes back as a tool error, and the model judges from the summary instead.
+- **A trace of every step,** saved in the day's run log: which tool, with what input, what came back, and the model's note on why.
+- **A fallback chain.** If the agent fails or never submits, the one-shot rerank runs instead. If that fails too, the keyword prefilter's top 5 go out. The run log records which mode produced the email.
+
+Set `AGENT_ENABLED=off` to use the one-shot rerank only. That's also how to compare the two with `eval`.
 
 ## Design decisions
 
@@ -33,11 +55,11 @@ flowchart LR
 
 **Cheap stage first, LLM second.** Sending a few hundred items to an LLM every day is slow and costs more than it's worth. TF-IDF narrows the pool for free. The LLM only sees 30 items, and it's doing the part keywords can't: telling a real advance in LLM evals from a listicle that shares the vocabulary.
 
-**The LLM can't break the email.** Picks with ids that weren't in the candidate list are dropped, the per-source limit is enforced in code, and if the model returns fewer than 5 valid picks, the rest come from the prefilter. If the API call fails or the run would go over `MAX_TOKENS_PER_RUN`, the prefilter's top 5 go out instead. A weaker digest beats no digest.
+**The LLM can't break the email.** Every pick is validated in code, and every failure has a fallback: agent, then one-shot rerank, then keyword prefilter. A weaker digest beats no digest.
 
 **Daylight saving.** GitHub's cron runs in UTC, so 8 a.m. Central is 14:00 UTC in winter and 13:00 UTC in summer. The workflow fires at both, and the run exits unless it's 8 a.m. in Chicago. A per-day run log also keeps a manual rerun from sending twice.
 
-**Is the LLM actually worth it?** `label` and `eval` answer that. I mark past candidates as worth reading or not, and `eval` compares precision@5 of the LLM's picks against the prefilter's top 5 on the same days. If the rerank doesn't beat TF-IDF, it isn't earning its tokens.
+**Is the LLM actually worth it?** `label` and `eval` answer that. I mark past candidates as worth reading or not, and `eval` compares precision@5 of the model's picks against the prefilter's top 5 on the same days. If the agent doesn't beat TF-IDF, it isn't earning its tokens.
 
 ## Setup
 
@@ -103,7 +125,7 @@ python -m ai_digest eval     # precision@5: LLM picks vs. prefilter alone
 pytest -q
 ```
 
-The tests cover feed parsing, Hacker News filtering, URL dedupe, ranking, the rerank's handling of made-up ids and source limits, the API-failure fallback, the never-send-twice history, daylight saving, HTML escaping, and the eval math. They use a fake LLM and need no network or API key.
+The tests cover feed parsing, Hacker News filtering, URL dedupe, ranking, the never-send-twice history, daylight saving, HTML escaping, and the eval math, plus the agent harness: tool calls, rejected submissions going back to the model, the read limit, fetch failures, the step cap, and the full fallback chain. They replay scripted model turns, so they need no network or API key.
 
 ## Layout
 
@@ -112,7 +134,8 @@ ai_digest/
   sources.py    RSS/Atom, Hacker News, arXiv fetchers
   gmail.py      Read-only Gmail access, local only
   profile.py    Interest profile: build, merge with interests.yaml, load
-  rank.py       TF-IDF prefilter and LLM rerank
+  agent.py      Picking agent: tool-use loop, tools, and harness
+  rank.py       TF-IDF prefilter and one-shot rerank (fallback)
   llm.py        Anthropic client with token accounting and a run budget
   runner.py     The daily run: fetch, dedupe, rank, send, log
   deliver.py    Email rendering and SMTP

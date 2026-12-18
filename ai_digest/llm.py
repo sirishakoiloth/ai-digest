@@ -43,6 +43,18 @@ class LLM:
         self.calls += 1
         return parse_json(text)
 
+    def raw(self, system: str, messages: list, tools: list, max_tokens: int = 1200):
+        """One turn of a tool-use conversation. Returns the API response; counts tokens against the budget."""
+        est = (len(system) + sum(len(str(m["content"])) for m in messages)) // 4
+        if self.used + est + max_tokens > self.budget:
+            raise BudgetExceeded(f"run budget of {self.budget} tokens would be exceeded")
+        resp = self.client.messages.create(model=self.model, max_tokens=max_tokens, temperature=0,
+                                           system=system, messages=messages, tools=tools)
+        self.input_tokens += resp.usage.input_tokens
+        self.output_tokens += resp.usage.output_tokens
+        self.calls += 1
+        return resp
+
     def usage(self) -> dict:
         return {"model": self.model, "calls": self.calls, "input_tokens": self.input_tokens,
                 "output_tokens": self.output_tokens, "cost_usd": round(self.cost_usd, 5)}

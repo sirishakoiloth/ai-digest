@@ -8,6 +8,8 @@ from zoneinfo import ZoneInfo
 import yaml
 
 from ai_digest import config, deliver, rank, sources
+from ai_digest.agent import PickingAgent
+from ai_digest.llm import BudgetExceeded
 from ai_digest.models import Item
 from ai_digest.profile import load_profile
 
@@ -56,7 +58,8 @@ def save_history(history: dict, today: str) -> None:
 
 
 def run(now: datetime | None = None, dry_run: bool = False, only_at_hour: int | None = None,
-        force: bool = False, items: list[Item] | None = None, llm=None, n: int = 5) -> dict | None:
+        force: bool = False, items: list[Item] | None = None, llm=None, n: int = 5,
+        use_agent: bool | None = None) -> dict | None:
     now = now or datetime.now(timezone.utc)
     local = now.astimezone(ZoneInfo(config.TIMEZONE))
     today = local.date().isoformat()
@@ -88,15 +91,31 @@ def run(now: datetime | None = None, dry_run: bool = False, only_at_hour: int | 
 
     shortlist = rank.prefilter(fresh, profile, k=30)
     candidates = [it for it, _ in shortlist]
-    fallback_reason = None
-    try:
-        if llm is None:
-            from ai_digest.llm import LLM
-            llm = LLM()
-        picks = rank.rerank(llm, candidates, profile, n=n) if candidates else []
-    except Exception as e:  # noqa: BLE001  budget, API, or parse error: ship the prefilter picks
-        fallback_reason = f"{type(e).__name__}: {e}"[:200]
-        picks = [(it, "") for it in rank.diversify(candidates, n)]
+    # Fallback chain: agent -> one-shot rerank -> keyword prefilter. Each step down is logged.
+    use_agent = config.AGENT_ENABLED if use_agent is None else use_agent
+    fallback_reason, trace, mode, picks = None, [], "prefilter", []
+    if candidates:
+        try:
+            if llm is None:
+                from ai_digest.llm import LLM
+                llm = LLM()
+            if use_agent:
+                agent = PickingAgent(llm, n=n)
+                try:
+                    picks, mode = agent.run(candidates, profile), "agent"
+                finally:
+                    trace = agent.trace
+            else:
+                picks, mode = rank.rerank(llm, candidates, profile, n=n), "rerank"
+        except Exception as e:  # noqa: BLE001
+            fallback_reason = f"{'agent' if use_agent else 'rerank'}: {type(e).__name__}: {e}"[:300]
+            if use_agent and llm is not None and not isinstance(e, BudgetExceeded):
+                try:
+                    picks, mode = rank.rerank(llm, candidates, profile, n=n), "rerank"
+                except Exception as e2:  # noqa: BLE001
+                    fallback_reason += f" | rerank: {type(e2).__name__}: {e2}"[:200]
+            if not picks:
+                picks, mode = [(it, "") for it in rank.diversify(candidates, n)], "prefilter"
 
     sources_count: dict[str, int] = {}
     for it in fresh:
@@ -117,11 +136,12 @@ def run(now: datetime | None = None, dry_run: bool = False, only_at_hour: int | 
     log = {
         "date": today, "sent": bool(picks) and not dry_run, "dry_run": dry_run,
         "fetched": fetched, "after_dedupe": len(items), "fresh": len(fresh), "by_source": sources_count,
-        "source_errors": errors, "fallback": fallback_reason, "llm": usage,
+        "source_errors": errors, "mode": mode, "fallback": fallback_reason, "llm": usage,
         "seconds": round(time.perf_counter() - t0, 2),
         "candidates": [{**it.to_dict(), "prefilter_score": round(s, 4), "summary": it.summary[:300]}
                        for it, s in shortlist],
         "picks": [{"id": it.id, "why": why} for it, why in picks],
+        "trace": trace,
     }
     if not dry_run:
         log_path.write_text(json.dumps(log, indent=1))

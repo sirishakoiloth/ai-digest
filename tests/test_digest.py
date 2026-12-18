@@ -63,27 +63,28 @@ def test_dedupe_merges_hn_discussion_into_blog_item():
 def test_run_sends_once_and_never_repeats_links(monkeypatch, tmp_state):
     sent = []
     monkeypatch.setattr(deliver, "send", lambda *a, **k: sent.append(a))
-    log = runner.run(now=NOW, items=make_items(), llm=FakeLLM())
+    log = runner.run(now=NOW, items=make_items(), llm=FakeLLM(), use_agent=False)
     assert log["sent"] and len(log["picks"]) == 5 and len(sent) == 1
     first = {p["id"] for p in log["picks"]}
 
-    assert runner.run(now=NOW, items=make_items(), llm=FakeLLM()) is None  # same day: skipped
-    log2 = runner.run(now=NOW, items=make_items(), llm=FakeLLM(), force=True)
+    assert runner.run(now=NOW, items=make_items(), llm=FakeLLM(), use_agent=False) is None  # same day: skipped
+    log2 = runner.run(now=NOW, items=make_items(), llm=FakeLLM(), force=True, use_agent=False)
     assert first.isdisjoint({p["id"] for p in log2["picks"]})  # nothing sent twice
     assert json.loads((tmp_state / "runs" / "2026-12-18.json").read_text())["candidates"]
 
 
 def test_time_gate_handles_daylight_saving():
     winter_13utc = datetime(2026, 12, 18, 13, 0, tzinfo=timezone.utc)  # 7 a.m. CST
-    assert runner.run(now=winter_13utc, items=make_items(), llm=FakeLLM(), only_at_hour=8, dry_run=True) is None
+    assert runner.run(now=winter_13utc, items=make_items(), llm=FakeLLM(), only_at_hour=8, dry_run=True, use_agent=False) is None
     summer_13utc = datetime(2026, 7, 1, 13, 0, tzinfo=timezone.utc)    # 8 a.m. CDT
-    assert runner.run(now=summer_13utc, items=make_items(), llm=FakeLLM(), only_at_hour=8, dry_run=True) is not None
+    assert runner.run(now=summer_13utc, items=make_items(), llm=FakeLLM(), only_at_hour=8, dry_run=True, use_agent=False) is not None
 
 
 def test_llm_failure_falls_back_to_prefilter(monkeypatch):
     monkeypatch.setattr(deliver, "send", lambda *a, **k: None)
-    log = runner.run(now=NOW, items=make_items(), llm=FakeLLM(fail=True))
-    assert log["fallback"].startswith("RuntimeError") and len(log["picks"]) == 5
+    log = runner.run(now=NOW, items=make_items(), llm=FakeLLM(fail=True), use_agent=False)
+    assert log["fallback"].startswith("rerank: RuntimeError") and log["mode"] == "prefilter"
+    assert len(log["picks"]) == 5
 
 
 def test_render_escapes_html():
