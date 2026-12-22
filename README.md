@@ -147,6 +147,27 @@ state/          Sent-links history and daily run logs (committed by the workflow
 
 ## Next
 
-- Thumbs up/down links in the email that feed straight into labels
-- Embeddings instead of TF-IDF for the prefilter, compared with the same eval
-- Weekly profile refresh that weights recent labels over old email
+## Next steps
+
+- **Thumbs up/down links in the email that feed straight into labels**
+  - Give each item a stable ID and add two links next to it, up and down.
+  - Start with `mailto:` links that prefill a subject like `label:<item_id>:up`. The harness already uses the Gmail API, so the next run can read those messages and save the labels. No server needed.
+  - Store item ID, label, timestamp, and rank shown in SQLite. If I vote twice, the latest vote wins.
+  - If I move to one-click web links later, use a small FastAPI endpoint with signed tokens. Save the vote only after a confirm button (POST), since email scanners can open links on their own.
+
+- **Embeddings instead of TF-IDF for the prefilter, compared with the same eval**
+  - Put both prefilters behind one interface, `score(items, profile)`, so I can switch with a config flag.
+  - Embed each item's title and abstract, embed the profile, and rank by cosine similarity. Cache vectors by item ID.
+  - Run both on the same labeled items with the same cutoff. Keep the Claude ranking step fixed.
+  - Use recall@k as the main metric, since a good item dropped here never reaches the ranker. Track runtime too.
+  - Try a blend of both scores. TF-IDF may still win on exact terms like model names.
+  - Switch only if embeddings beat TF-IDF on recall@k. Write down the result either way.
+
+- **Weekly profile refresh that weights recent labels over old email**
+  - Run it as a separate weekly cron job so a bad refresh can't break the daily email.
+  - Weight each signal by source and age: `weight = source_weight * 0.5 ** (age_days / half_life)`.
+  - Start with labels at 3x email and a 30-day half-life, then tune both on the eval.
+  - Use thumbs down as a negative signal, not just missing data.
+  - Build the profile from older labels and test on the newest ones, so the eval doesn't leak.
+  - Save each profile with a date. Keep the old one if the new one scores worse.
+  - Add one or two random items to each email so the profile doesn't only learn from what it already picks.
