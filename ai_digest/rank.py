@@ -19,6 +19,9 @@ from ai_digest.models import Item
 from ai_digest.profile import as_query
 
 MAX_PER_SOURCE = 2
+# arXiv alone can match hundreds of items. Without a cap it fills the shortlist, and then there
+# aren't enough other sources to make a full digest at MAX_PER_SOURCE each.
+SHORTLIST_MAX_PER_SOURCE = 10
 
 RERANK_SYSTEM = """You pick the daily reading list for one person. You get their interest profile and a
 numbered list of new posts and papers. Choose the {n} items most worth their time.
@@ -42,8 +45,9 @@ def prefilter(items: list[Item], profile: dict, k: int = 30) -> list[tuple[Item,
     for i, it in enumerate(items):
         if any(a.lower() in it.text.lower() for a in profile.get("avoid", [])):
             scores[i] *= 0.3
-    order = np.argsort(-scores)[:k]
-    return [(items[i], float(scores[i])) for i in order]
+    score = {items[i].id: float(scores[i]) for i in range(len(items))}
+    ranked = [items[i] for i in np.argsort(-scores)]
+    return [(it, score[it.id]) for it in diversify(ranked, k, SHORTLIST_MAX_PER_SOURCE)]
 
 
 def diversify(ranked: list[Item], n: int, max_per_source: int = MAX_PER_SOURCE) -> list[Item]:
@@ -64,7 +68,7 @@ def rerank(llm, candidates: list[Item], profile: dict, n: int = 5) -> list[tuple
                         for it in candidates)
     user = (f"Profile summary: {profile.get('summary', '')}\nTopics (weight): {topics}\n"
             f"Avoid: {', '.join(profile.get('avoid', [])) or 'none'}\n\nItems:\n{listing}")
-    reply = llm.json(RERANK_SYSTEM.format(n=n, max_per_source=MAX_PER_SOURCE), user, max_tokens=900)
+    reply = llm.json(RERANK_SYSTEM.format(n=n, max_per_source=MAX_PER_SOURCE), user)
 
     picks, counts, seen = [], {}, set()
     for p in reply.get("picks", []):

@@ -1,5 +1,5 @@
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from ai_digest import config, deliver, evals, rank, runner, sources
@@ -75,9 +75,9 @@ def test_run_sends_once_and_never_repeats_links(monkeypatch, tmp_state):
 
 def test_time_gate_handles_daylight_saving():
     winter_13utc = datetime(2026, 12, 18, 13, 0, tzinfo=timezone.utc)  # 7 a.m. CST
-    assert runner.run(now=winter_13utc, items=make_items(), llm=FakeLLM(), only_at_hour=8, dry_run=True, use_agent=False) is None
+    assert runner.run(now=winter_13utc, items=make_items(), llm=FakeLLM(), not_before=8, dry_run=True, use_agent=False) is None
     summer_13utc = datetime(2026, 7, 1, 13, 0, tzinfo=timezone.utc)    # 8 a.m. CDT
-    assert runner.run(now=summer_13utc, items=make_items(), llm=FakeLLM(), only_at_hour=8, dry_run=True, use_agent=False) is not None
+    assert runner.run(now=summer_13utc, items=make_items(), llm=FakeLLM(), not_before=8, dry_run=True, use_agent=False) is not None
 
 
 def test_llm_failure_falls_back_to_prefilter(monkeypatch):
@@ -95,8 +95,45 @@ def test_render_escapes_html():
 
 
 def test_eval_compares_llm_and_prefilter():
-    run = {"candidates": [{"id": str(i), "source": f"s{i}"} for i in range(10)],
+    run = {"mode": "agent", "candidates": [{"id": str(i), "source": f"s{i}"} for i in range(10)],
            "picks": [{"id": i} for i in ["5", "6", "7", "8", "9"]]}
     labels = {**{str(i): 0 for i in range(5)}, **{str(i): 1 for i in range(5, 10)}}
-    r = evals.evaluate([run], labels)
-    assert r["llm_precision_at_5"] == 1.0 and r["prefilter_precision_at_5"] == 0.0
+    rerank_run = {**run, "mode": "rerank", "picks": [{"id": i} for i in ["0", "5"]]}
+    r = evals.evaluate([run, rerank_run, {**run, "mode": "prefilter"}], labels)
+    assert r["agent"] == {"days": 1, "precision_at_5": 1.0, "prefilter_precision_at_5": 0.0}
+    assert r["rerank"] == {"days": 1, "precision_at_5": 0.5, "prefilter_precision_at_5": 0.0}
+    assert r["prefilter_fallback_days"] == 1
+
+
+def test_late_run_sends_once(monkeypatch):
+    monkeypatch.setattr(deliver, "send", lambda *a, **k: None)
+    late = datetime(2026, 12, 18, 16, 30, tzinfo=timezone.utc)  # 10:30 a.m. CST
+    assert runner.run(now=late, items=make_items(), llm=FakeLLM(), not_before=8, use_agent=False)["sent"]
+    assert runner.run(now=late, items=make_items(), llm=FakeLLM(), not_before=8, use_agent=False) is None
+
+
+def test_arxiv_gets_a_longer_window(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(sources, "fetch_feeds", lambda feeds, since: seen.update(feeds=since) or ([], []))
+    monkeypatch.setattr(sources, "fetch_hn", lambda since, pts: ([], []))
+    monkeypatch.setattr(sources, "fetch_arxiv", lambda cats, since, n: seen.update(arxiv=since) or ([], []))
+    runner.collect(NOW)
+    assert NOW - seen["feeds"] == timedelta(hours=26) and NOW - seen["arxiv"] == timedelta(hours=96)
+
+
+def test_one_source_cannot_fill_the_shortlist():
+    papers = [Item(f"LLM agents evaluation paper {i}", f"https://arxiv.org/{i}", "arXiv", NOW) for i in range(60)]
+    shortlist = [it for it, _ in rank.prefilter(papers + make_items(), load_profile(), k=30)]
+    assert sum(it.source == "arXiv" for it in shortlist) == rank.SHORTLIST_MAX_PER_SOURCE
+    assert len(rank.diversify(shortlist, 5)) == 5
+
+
+def test_label_asks_once_per_item(monkeypatch, tmp_state):
+    (tmp_state / "runs").mkdir()
+    for day in ("2026-12-10", "2026-12-11"):
+        (tmp_state / "runs" / f"{day}.json").write_text(json.dumps(
+            {"candidates": [{"id": "a1", "title": "Paper", "source": "arXiv", "url": "https://x.com"}]}))
+    answers = iter(["y"])
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    evals.label()
+    assert evals.load_labels() == {"a1": 1}

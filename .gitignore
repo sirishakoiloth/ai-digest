@@ -2,7 +2,6 @@
 credentials.json
 state/gmail_token.json
 state/profile.json
-state/labels.json
 __pycache__/
 .pytest_cache/
 .venv/

@@ -3,7 +3,8 @@ name: daily digest
 on:
   schedule:
     # GitHub cron runs in UTC. 13:00 UTC is 8 a.m. Central in daylight time, 14:00 UTC is
-    # 8 a.m. in standard time. Both fire, and the run exits unless it's 8 a.m. in Chicago.
+    # 8 a.m. in standard time. Both fire. A run before 8 a.m. in Chicago exits, and so does
+    # a second run on the same day, so a late start still sends exactly one digest.
     - cron: "0 13 * * *"
     - cron: "0 14 * * *"
   workflow_dispatch:
@@ -23,6 +24,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The branch tip, not the commit from when the run was queued. Otherwise a run that waited
+          # for the other one wouldn't see its log and would send twice.
+          ref: ${{ github.ref_name }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -36,13 +41,14 @@ jobs:
           SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
           DIGEST_TO: ${{ secrets.DIGEST_TO }}
           DIGEST_MODEL: ${{ vars.DIGEST_MODEL || 'claude-haiku-5-5' }}
+          AGENT_ENABLED: ${{ vars.AGENT_ENABLED || 'on' }}
           PRICE_INPUT_PER_MTOK: ${{ vars.PRICE_INPUT_PER_MTOK || '0' }}
           PRICE_OUTPUT_PER_MTOK: ${{ vars.PRICE_OUTPUT_PER_MTOK || '0' }}
         run: |
           if [ "${{ inputs.force }}" = "true" ]; then
             python -m ai_digest run --force
           else
-            python -m ai_digest run --only-at-hour 8
+            python -m ai_digest run --not-before 8
           fi
       - name: Save run log and history
         run: |

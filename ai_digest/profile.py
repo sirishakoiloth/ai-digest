@@ -34,7 +34,7 @@ def load_interests() -> dict:
 
 def build_profile(llm, signals: list[dict]) -> dict:
     lines = [f"[{'sent' if s['sent'] else s['from']}] {s['subject']} | {s['snippet']}" for s in signals]
-    profile = llm.json(PROFILE_SYSTEM, "Emails:\n" + "\n".join(lines)[:40000], max_tokens=1500)
+    profile = llm.json(PROFILE_SYSTEM, "Emails:\n" + "\n".join(lines)[:40000])
     topics = [t for t in profile.get("topics", []) if t.get("name") and t.get("keywords")]
     for t in topics:
         t["weight"] = float(min(max(t.get("weight", 0.5), 0.1), 1.0))

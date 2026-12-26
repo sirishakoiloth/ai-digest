@@ -4,7 +4,7 @@
     python -m ai_digest run --dry-run      fetch and rank, print instead of emailing
     python -m ai_digest run                fetch, rank, email
     python -m ai_digest label              mark past candidates as worth reading or not
-    python -m ai_digest eval               precision@5: LLM picks vs. prefilter alone
+    python -m ai_digest eval               precision@5: agent and rerank picks vs. prefilter alone
 """
 
 import argparse
@@ -23,7 +23,7 @@ def main() -> None:
 
     r = sub.add_parser("run", help="build and send today's digest")
     r.add_argument("--dry-run", action="store_true", help="print the digest instead of emailing it")
-    r.add_argument("--only-at-hour", type=int, default=None, help="exit unless local hour matches (for cron)")
+    r.add_argument("--not-before", type=int, default=None, metavar="HOUR", help="exit if it's earlier than this local hour (for cron)")
     r.add_argument("--force", action="store_true", help="send even if today's digest already went out")
     r.add_argument("-n", type=int, default=5)
 
@@ -47,7 +47,7 @@ def main() -> None:
         print("Saved to state/profile.json. Upload it for the scheduled job with:\n"
               "  gh secret set PROFILE_JSON < state/profile.json")
     elif args.cmd == "run":
-        log = runner.run(dry_run=args.dry_run, only_at_hour=args.only_at_hour, force=args.force, n=args.n)
+        log = runner.run(dry_run=args.dry_run, not_before=args.not_before, force=args.force, n=args.n)
         if log:
             print(f"\n{log['fresh']} fresh items, {len(log['picks'])} picks, "
                   f"{len(log['source_errors'])} source errors, fallback={log['fallback']}, llm={log['llm']}")

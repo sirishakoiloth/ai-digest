@@ -21,9 +21,9 @@ flowchart LR
 ```
 
 1. **Profile.** `python -m ai_digest profile` reads recent newsletters, sent mail, and starred mail through the Gmail API, and an LLM turns them into weighted topics with keywords. It merges with `interests.yaml`, a short list of topics I wrote by hand.
-2. **Collect.** Each morning it pulls the last 26 hours from the feeds in `feeds.yaml`, Hacker News stories with 40+ points that mention AI, and new arXiv papers in cs.CL, cs.LG, cs.AI, and eess.IV.
+2. **Collect.** Each morning it pulls the last 26 hours from the feeds in `feeds.yaml`, Hacker News stories with 40+ points that mention AI, and arXiv papers from the last 4 days in cs.CL, cs.LG, cs.AI, and eess.IV. arXiv gets a longer window because papers are listed a day or more after their submission date.
 3. **Dedupe.** URLs are normalized (tracking params, `www.`, trailing slashes stripped), so a post that shows up on a blog and on Hacker News becomes one item that keeps both the summary and the discussion link. Anything already sent is dropped.
-4. **Prefilter.** TF-IDF similarity against the profile cuts a few hundred items to 30. No API calls.
+4. **Prefilter.** TF-IDF similarity against the profile cuts the pool to 30, at most 10 per source so arXiv can't crowd out everything else. No API calls.
 5. **Pick.** An agent works through the 30 with tools: it can open the full article when a summary is too thin to judge, read the Hacker News comments, and check what I've already been sent on a topic. It submits 5 picks, at most 2 per source, each with a reason.
 6. **Send and log.** The email goes out over SMTP, and the run log (candidates, scores, picks, token usage, source errors) is committed back to `state/runs/`.
 
@@ -47,7 +47,7 @@ What the harness around the loop enforces:
 - **A trace of every step,** saved in the day's run log: which tool, with what input, what came back, and the model's note on why.
 - **A fallback chain.** If the agent fails or never submits, the one-shot rerank runs instead. If that fails too, the keyword prefilter's top 5 go out. The run log records which mode produced the email.
 
-Set `AGENT_ENABLED=off` to use the one-shot rerank only. That's also how to compare the two with `eval`.
+Set `AGENT_ENABLED=off` to use the one-shot rerank only. In GitHub Actions, set it as a repository variable. Run some days each way and `eval` scores the two separately.
 
 ## Design decisions
 
@@ -57,9 +57,9 @@ Set `AGENT_ENABLED=off` to use the one-shot rerank only. That's also how to comp
 
 **The LLM can't break the email.** Every pick is validated in code, and every failure has a fallback: agent, then one-shot rerank, then keyword prefilter. A weaker digest beats no digest.
 
-**Daylight saving.** GitHub's cron runs in UTC, so 8 a.m. Central is 14:00 UTC in winter and 13:00 UTC in summer. The workflow fires at both, and the run exits unless it's 8 a.m. in Chicago. A per-day run log also keeps a manual rerun from sending twice.
+**Daylight saving.** GitHub's cron runs in UTC, so 8 a.m. Central is 14:00 UTC in winter and 13:00 UTC in summer. The workflow fires at both, and a run before 8 a.m. in Chicago exits. The per-day run log stops the second one, or a manual rerun, from sending twice. A run that starts late still sends.
 
-**Is the LLM actually worth it?** `label` and `eval` answer that. I mark past candidates as worth reading or not, and `eval` compares precision@5 of the model's picks against the prefilter's top 5 on the same days. If the agent doesn't beat TF-IDF, it isn't earning its tokens.
+**Is the LLM actually worth it?** `label` and `eval` answer that. I mark past candidates as worth reading or not, and `eval` compares precision@5 of the model's picks against the prefilter's top 5 on the same days, with agent days and one-shot rerank days scored separately. If the agent doesn't beat TF-IDF, it isn't earning its tokens.
 
 ## Setup
 
@@ -108,7 +108,7 @@ In the GitHub repo, under **Settings > Secrets and variables > Actions**, add th
 | `PROFILE_JSON` | run `gh secret set PROFILE_JSON < state/profile.json` |
 | `SMTP_USER`, `SMTP_PASSWORD`, `DIGEST_TO` | same as `.env` |
 
-Optional repository variables: `DIGEST_MODEL`, `PRICE_INPUT_PER_MTOK`, `PRICE_OUTPUT_PER_MTOK` (from Anthropic's pricing page, for cost tracking).
+Optional repository variables: `DIGEST_MODEL`, `AGENT_ENABLED`, `PRICE_INPUT_PER_MTOK`, `PRICE_OUTPUT_PER_MTOK` (from Anthropic's pricing page, for cost tracking).
 
 Then go to the **Actions** tab, open **daily digest**, and click **Run workflow** with "force" checked to test it. After that it runs every morning on its own. GitHub's scheduler can run a few minutes late under load.
 
@@ -116,8 +116,10 @@ Then go to the **Actions** tab, open **daily digest**, and click **Run workflow*
 
 ```bash
 python -m ai_digest label    # y/n on past candidates
-python -m ai_digest eval     # precision@5: LLM picks vs. prefilter alone
+python -m ai_digest eval     # precision@5: agent and rerank vs. prefilter alone
 ```
+
+Commit and push `state/labels.json` after labeling. The daily run reads it from the repo, so the agent can see what you liked. It holds only item ids and 0/1.
 
 ## Tests
 
@@ -142,7 +144,7 @@ ai_digest/
   evals.py      Labeling and precision@5
 feeds.yaml      Sources
 interests.yaml  Hand-written topics, avoid list, sender exclusions
-state/          Sent-links history and daily run logs (committed by the workflow)
+state/          Sent-links history and daily run logs (committed by the workflow), labels (committed by you)
 ```
 
 ## Next

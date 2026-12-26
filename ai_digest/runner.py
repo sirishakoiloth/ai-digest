@@ -14,20 +14,26 @@ from ai_digest.models import Item
 from ai_digest.profile import load_profile
 
 HISTORY_DAYS = 120
+LOOKBACK_HOURS = 26
+# arXiv dates papers by submission but only lists them once announced, a day or more later (longer over
+# a weekend). Repeats aren't a problem: anything already sent is dropped.
+ARXIV_LOOKBACK_HOURS = 96
 
 
 def load_sources_config() -> dict:
     return yaml.safe_load(config.FEEDS_FILE.read_text())
 
 
-def collect(since: datetime) -> tuple[list[Item], list[str], dict]:
+def collect(now: datetime) -> tuple[list[Item], list[str], dict]:
     cfg = load_sources_config()
+    since = now - timedelta(hours=LOOKBACK_HOURS)
     items, errors = sources.fetch_feeds(cfg.get("feeds", []), since)
     if cfg.get("hacker_news", {}).get("enabled", True):
         hn, err = sources.fetch_hn(since, cfg.get("hacker_news", {}).get("min_points", 40))
         items, errors = items + hn, errors + err
     if cfg.get("arxiv", {}).get("categories"):
-        ax, err = sources.fetch_arxiv(cfg["arxiv"]["categories"], since, cfg["arxiv"].get("max_results", 150))
+        ax_since = now - timedelta(hours=cfg["arxiv"].get("lookback_hours", ARXIV_LOOKBACK_HOURS))
+        ax, err = sources.fetch_arxiv(cfg["arxiv"]["categories"], ax_since, cfg["arxiv"].get("max_results", 2000))
         items, errors = items + ax, errors + err
     return items, errors, cfg
 
@@ -57,7 +63,7 @@ def save_history(history: dict, today: str) -> None:
     (config.STATE / "sent.json").write_text(json.dumps(kept, indent=1, sort_keys=True))
 
 
-def run(now: datetime | None = None, dry_run: bool = False, only_at_hour: int | None = None,
+def run(now: datetime | None = None, dry_run: bool = False, not_before: int | None = None,
         force: bool = False, items: list[Item] | None = None, llm=None, n: int = 5,
         use_agent: bool | None = None) -> dict | None:
     now = now or datetime.now(timezone.utc)
@@ -65,9 +71,10 @@ def run(now: datetime | None = None, dry_run: bool = False, only_at_hour: int | 
     today = local.date().isoformat()
 
     # The scheduler fires at two UTC times so one of them lands on 8 a.m. local in both
-    # standard and daylight time. The other exits here.
-    if only_at_hour is not None and local.hour != only_at_hour:
-        print(f"local time is {local:%H:%M} {config.TIMEZONE}, not {only_at_hour}:00, skipping")
+    # standard and daylight time. A run that's too early exits here; a second one is stopped by the
+    # day's run log below. Late runs still send, since GitHub's scheduler can be an hour or more behind.
+    if not_before is not None and local.hour < not_before:
+        print(f"local time is {local:%H:%M} {config.TIMEZONE}, before {not_before}:00, skipping")
         return None
 
     runs_dir = config.STATE / "runs"
@@ -80,7 +87,7 @@ def run(now: datetime | None = None, dry_run: bool = False, only_at_hour: int | 
     t0 = time.perf_counter()
     errors: list[str] = []
     if items is None:
-        items, errors, _ = collect(now - timedelta(hours=26))
+        items, errors, _ = collect(now)
     fetched = len(items)
     items = dedupe(items)
     history = load_history()
